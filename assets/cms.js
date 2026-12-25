@@ -28,7 +28,7 @@ const samples=[];
 const initialPosts=(Array.isArray(window.TRINITY_EDITORIAL_POSTS)?window.TRINITY_EDITORIAL_POSTS:[])
  .filter(p=>p.editorial===true&&/^initial-[a-z0-9-]+$/.test(p.id)&&['column','book'].includes(p.kind)&&areas.includes(p.area));
 const postOrder=(a,b)=>String(b.published_at||'').localeCompare(String(a.published_at||''))||(Number(a.order??999)-Number(b.order??999));
-let demoMemory=JSON.parse(JSON.stringify(samples)), session=null, member=null, token=null, refreshing=null, publicPosts=[], myPosts=[], busy=false, editor=null, reviewId=null, uiMsg='', uiError=false, publicLoadError=false;
+let demoMemory=JSON.parse(JSON.stringify(samples)), session=null, member=null, token=null, refreshing=null, publicPosts=[], myPosts=[], busy=false, editor=null, reviewId=null, pwMode=null, uiMsg='', uiError=false, publicLoadError=false;
 const pages={column:1,book:1}, PAGE=9;
 const $=(sel,ctx=document)=>ctx.querySelector(sel);
 const el=(tag,cls='',str='')=>{const n=document.createElement(tag);if(cls)n.className=cls;if(str!==undefined&&str!=='')n.textContent=String(str);return n;};
@@ -57,7 +57,10 @@ async function rest(path,{method='GET',data=null,auth=true}={}){
  const opts={method,headers:headers(auth,{'Content-Type':'application/json',Prefer:'return=representation'}),cache:'no-store'};
  if(data!==null)opts.body=JSON.stringify(data);
  const r=await fetch(API+'/rest/v1/'+path,opts);
- if(!r.ok)throw new Error(r.status===401||r.status===403?'접근 권한이 없거나 로그인 세션이 만료되었습니다.':'저장 또는 조회에 실패했습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.');
+ if(!r.ok){
+  let problem={};try{problem=await r.json();}catch{}
+  if(problem.code==='23514'&&String(problem.message).includes('Book catalog is full'))throw new Error('추천도서 100선이 모두 채워졌습니다. 기존 추천도서의 공개를 해제한 후 승인할 수 있습니다.');
+  throw new Error(r.status===401||r.status===403?'접근 권한이 없거나 로그인 세션이 만료되었습니다.':'저장 또는 조회에 실패했습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.');}
  return r.status===204?[]:await r.json();
 }
 async function getPublic(){
@@ -66,7 +69,7 @@ async function getPublic(){
  // Query explicitly only published rows, including when a member is signed in. Never send a private session here.
  let out=[];
  for(let off=0;off<2000;off+=50){
-  const rows=await rest('trinity_posts?status=eq.published&select=id,kind,title,body,area,book_author,external_url,image_data,author_slug,author_name,published_at,status&order=published_at.desc,id.asc&limit=50&offset='+off,{auth:false});
+  const rows=await rest('trinity_posts?status=eq.published&select=id,kind,title,body,area,book_author,book_category,external_url,image_data,author_slug,author_name,published_at,status&order=published_at.desc,id.asc&limit=50&offset='+off,{auth:false});
   out=out.concat(rows);if(rows.length<50)break;
  }
  return out;
@@ -84,21 +87,27 @@ async function loginDemo(kind){
  session={demo:true};editor=null;reviewId=null;uiMsg='연습 계정으로 로그인했습니다.';
  await reloadOwn();renderWorkspace();
 }
-async function loginLive(email,password){
+async function authenticate(email,password){
  if(!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(API)||!cc.publishableKey||/service_role|sb_secret_/i.test(cc.publishableKey))throw new Error('인증 설정을 확인해 주세요.');
  const r=await fetch(API+'/auth/v1/token?grant_type=password',{method:'POST',headers:headers(false,{'Content-Type':'application/json'}),body:JSON.stringify({email,password}),cache:'no-store'});
  if(!r.ok)throw new Error('이메일 또는 비밀번호를 확인해 주세요.');
- token=await r.json();if(!token.expires_at)token.expires_at=Math.floor(Date.now()/1000)+(token.expires_in||3600);
- session=token.user;
+ const result=await r.json();if(!result.expires_at)result.expires_at=Math.floor(Date.now()/1000)+(result.expires_in||3600);return result;
+}
+async function loadMember(){
+ if(!session?.id)throw new Error('로그인 세션을 확인할 수 없습니다.');
+ const rows=await rest('trinity_members?select=user_id,slug,display_name,role,active&auth_user_id=eq.'+encodeURIComponent(session.id));
+ if(!rows[0]?.active)throw new Error('활성화된 구성원 계정이 아닙니다. 관리자에게 문의하세요.');
+ member=rows[0];
+}
+async function loginLive(email,password){
+ token=await authenticate(email,password);session=token.user;
  try{
-  const rows=await rest('trinity_members?select=user_id,slug,display_name,role,active&user_id=eq.'+encodeURIComponent(session.id));
-  if(!rows[0]?.active)throw new Error('활성화된 구성원 계정이 아닙니다. 관리자에게 문의하세요.');
-  member=rows[0];editor=null;reviewId=null;uiMsg='로그인했습니다.';await reloadOwn();renderWorkspace();
+  await loadMember();editor=null;reviewId=null;pwMode=null;uiError=false;uiMsg='로그인했습니다.';await reloadOwn();renderWorkspace();
  }catch(err){token=null;session=null;member=null;throw err;}
 }
 async function doLogout(){
  if(mode==='live'&&token){try{await fetch(API+'/auth/v1/logout',{method:'POST',headers:headers(true)});}catch{}}
- token=null;member=null;session=null;editor=null;reviewId=null;myPosts=[];uiError=false;uiMsg='로그아웃했습니다.';renderWorkspace();
+ token=null;member=null;session=null;editor=null;reviewId=null;pwMode=null;myPosts=[];uiError=false;uiMsg='로그아웃했습니다.';renderWorkspace();
 }
 async function reloadOwn(){myPosts=await getOwn();}
 async function reloadPublic(){
@@ -135,10 +144,11 @@ function filtered(kind){
 }
 function renderPublic(){
  const sort=(x)=>publicPosts.filter(p=>p.kind===x).sort(postOrder);
+ const warning=$('#cms-public-status');if(warning){warning.hidden=!publicLoadError;warning.textContent=publicLoadError?'추가 게시물을 불러오지 못했습니다. 초기 등록 콘텐츠는 계속 열람할 수 있습니다. 잠시 후 페이지를 새로고침해 주세요.':'';}
  const total=sort('book').length, remaining=Math.max(0,100-total);
  const count=$('#book-total');if(count)count.textContent=total+' / 100권';
  const progress=$('#book-progress');if(progress){progress.max=100;progress.value=Math.min(total,100);progress.setAttribute('aria-valuetext',total+'권 등록');}
- const space=$('#book-remaining');if(space)space.textContent=remaining?('나머지 '+remaining+'권은 구성원의 추천으로 함께 채워 갑니다.'):'추천도서 100선 완성 · 구성원과 함께 지속적으로 보완합니다.';
+ const space=$('#book-remaining');if(space)space.textContent=publicLoadError?'서버의 추가 추천도서를 불러오지 못했습니다. 아래 수는 초기 등록 자료 기준입니다.':remaining?('나머지 '+remaining+'권은 구성원의 추천으로 함께 채워 갑니다.'):'추천도서 100선 완성 · 구성원과 함께 지속적으로 보완합니다.';
  draw($('#latest-columns'),sort('column').slice(0,2),'공개 칼럼을 준비 중입니다.',true);draw($('#latest-books'),sort('book').slice(0,2),'구성원 추천 도서를 준비 중입니다.',true);
  for(const [kind,id] of [['column','columns'],['book','books']]){
   const rows=filtered(kind), max=Math.max(1,Math.ceil(rows.length/PAGE));pages[kind]=Math.min(pages[kind],max); if(kind==='book'){const found=$('#book-results');if(found)found.textContent='총 '+rows.length+'권'+(max>1?' · '+pages[kind]+' / '+max+' 페이지':'');}
@@ -205,7 +215,13 @@ function renderLogin(){
  }else{
   b.append(el('h3','','등록된 구성원 전용'));
   const form=el('form');const email=input('login-email','email'),pass=input('login-password','password');email.required=true;email.autocomplete='username';pass.required=true;pass.autocomplete='current-password';form.append(field('이메일',email),field('비밀번호',pass));
-  const submit=el('button','cms-btn','로그인');submit.type='submit';form.append(submit,el('p','cms-help','계정 신규 발급 및 비밀번호 변경은 트리니티 관리자에게 문의하세요.'));
+  const submit=el('button','cms-btn','로그인');submit.type='submit';form.append(submit,el('p','cms-help','계정은 관리자에게 발급받을 수 있습니다. 로그인 후 비밀번호를 직접 변경할 수 있습니다.'),a('개인정보 처리방침','privacy.html'));
+  if(cc.emailRecoveryEnabled)form.append(button('비밀번호 재설정 메일 요청',()=>task(async()=>{
+   if(!email.value.trim()||!email.checkValidity())throw new Error('등록한 이메일 주소를 입력해 주세요.');
+   const redirect='https://trinitymanagement.co.kr/insights.html';
+   await fetch(API+'/auth/v1/recover?redirect_to='+encodeURIComponent(redirect),{method:'POST',headers:headers(false,{'Content-Type':'application/json'}),body:JSON.stringify({email:email.value.trim()}),cache:'no-store'});
+   setMsg('등록된 이메일이라면 재설정 안내를 확인해 주세요. 메일이 오지 않으면 관리자에게 문의하세요.');
+  }),'secondary'));
   form.addEventListener('submit',e=>{e.preventDefault();task(async()=>{const p=pass.value;pass.value='';await loginLive(email.value.trim(),p);});});b.append(form);
  }
  app.append(b);
@@ -213,7 +229,7 @@ function renderLogin(){
 function canEdit(p){return p.author_id===member.user_id&&['draft','changes_requested'].includes(p.status);}
 function canWithdraw(p){return p.author_id===member.user_id&&p.status==='pending';}
 function canReedit(p){return p.author_id===member.user_id&&p.status==='published';}
-function basicDraft(kind='column'){return {kind,title:'',body:'',area:areas[0],book_author:'',external_url:'',image_data:'',status:'draft'};}
+function basicDraft(kind='column'){return {kind,title:'',body:'',area:areas[0],book_author:'',book_category:kind==='book'?bookCategories[0]:'',external_url:'',image_data:'',status:'draft'};}
 function openEdit(p){editor={...p};reviewId=null;uiMsg='';uiError=false;renderWorkspace();}
 function newEdit(kind){openEdit(basicDraft(kind));}
 function validValues(q,status){
@@ -222,12 +238,13 @@ function validValues(q,status){
  if(status==='pending'&&(!body||body.length<10))throw new Error('승인 요청 시 본문을 10자 이상 입력해 주세요.');
  if(body.length>15000)throw new Error('본문은 15,000자 이내로 작성해 주세요.');
  if(q.kind==='book'&&status==='pending'&&!book)throw new Error('도서 저자를 입력해 주세요.');
+ if(q.kind==='book'&&!bookCategories.includes(q.book_category))throw new Error('추천 도서 분야를 선택해 주세요.');
  if(!areas.includes(q.area))throw new Error('전문 분야를 선택해 주세요.');
  if(q.external_url&&!safeUrl(q.external_url))throw new Error('참고 링크는 https:// 주소만 가능합니다.');
  if(q.image_data&&!safeImage(q.image_data))throw new Error('이미지 형식 또는 용량을 확인해 주세요.');
- return {...q,title,body,book_author:q.kind==='book'?book:'',external_url:q.external_url.trim(),status};
+ return {...q,title,body,book_author:q.kind==='book'?book:'',book_category:q.kind==='book'?q.book_category:'',external_url:q.external_url.trim(),status};
 }
-function payload(q){return {kind:q.kind,title:q.title,body:q.body,area:q.area,book_author:q.book_author||'',external_url:q.external_url||'',image_data:q.image_data||'',status:q.status};}
+function payload(q){return {kind:q.kind,title:q.title,body:q.body,area:q.area,book_author:q.book_author||'',book_category:q.book_category||'',external_url:q.external_url||'',image_data:q.image_data||'',status:q.status};}
 async function savePost(q,status){
  if(!active())throw new Error('로그인이 필요합니다.');if(q.id&&!canEdit(q))throw new Error('현재 상태에서는 작성 내용을 수정할 수 없습니다.');
  const p=validValues(q,status), data=payload(p);
@@ -260,31 +277,44 @@ async function transition(post,action,note=''){
  }
  reviewId=null;editor=null;uiError=false;uiMsg=({published:'게시를 승인했습니다. 공개 인사이트에서 확인할 수 있습니다.',changes_requested:'작성자에게 수정 요청했습니다.',draft:'임시저장 상태로 변경했습니다.',archived:'게시물을 비공개로 전환했습니다.'})[status];await reloadOwn();await reloadPublic();renderWorkspace();
 }
+async function deletePost(p){
+ if(!active()||!canEdit(p))throw new Error('삭제할 권한이 없습니다.');
+ if(mode==='demo')writeDemo(readDemo().filter(x=>x.id!==p.id));
+ else{
+  const rows=await rest('trinity_posts?id=eq.'+encodeURIComponent(p.id)+'&status=eq.'+encodeURIComponent(p.status)+'&updated_at=eq.'+encodeURIComponent(p.updated_at),{method:'DELETE'});
+  if(!rows.length)throw new Error('게시 상태가 변경되었습니다. 목록을 새로고침해 주세요.');
+ }
+ editor=null;reviewId=null;uiError=false;uiMsg='게시물을 삭제했습니다.';await reloadOwn();renderWorkspace();
+}
 function renderEditor(){
  const q=editor,b=el('div','cms-card'),form=el('form');b.append(el('h3','',q.id?'게시물 수정':'새 게시물 작성'));
  const kind=select('edit-kind',[['column','경영 칼럼'],['book','추천 도서']],q.kind),area=select('edit-area',areas,q.area),title=input('edit-title','text',q.title,140),book=input('edit-book','text',q.book_author,140),url=input('edit-url','url',q.external_url,500),body=el('textarea');body.id='edit-body';body.value=q.body||'';body.maxLength=15000;body.rows=8;
  const file=input('edit-image','file');file.accept='image/png,image/jpeg,image/webp';
- const bookField=field('저자',book),imageField=field('이미지 (선택)',file,'PNG, JPEG, WebP · 600KB 이하 · 직접 촬영/제작 또는 게재 권한 확인. 책 표지는 출판사 등의 사용 허락이 있는 경우만 첨부하세요.');
+ const category=select('edit-book-category',bookCategories,bookCategory(q)),categoryField=field('추천 도서 분야',category);
+ const bookField=field('저자',book),imageField=field('이미지 / 카툰 (선택)',file,'PNG, JPEG, WebP · 600KB 이하 · 직접 촬영/제작 또는 게재 권한 확인. 책 표지는 출판사 등의 사용 허락이 있는 경우만 첨부하세요.');
  let imgData=q.image_data||'',fileBusy=false;
  const rights=el('input');rights.type='checkbox';rights.id='img-rights';rights.checked=!!imgData;
  const rightsLabel=el('label','cms-help',' 이미지 게재 권한을 확인했습니다.');rightsLabel.htmlFor=rights.id;rightsLabel.prepend(rights);
  const preview=el('img','cms-image-preview');preview.alt='첨부 이미지 미리보기';preview.hidden=!safeImage(imgData);if(!preview.hidden)preview.src=imgData;
  const remove=button('첨부 제거',()=>{imgData='';file.value='';preview.hidden=true;rights.checked=false;remove.hidden=true;},'secondary');remove.hidden=!imgData;
  file.addEventListener('change',async()=>{const f=file.files?.[0];if(!f)return;fileBusy=true;try{if(f.size>600*1024||!['image/jpeg','image/png','image/webp'].includes(f.type))throw new Error('600KB 이하 PNG, JPEG 또는 WebP만 첨부할 수 있습니다.');imgData=await new Promise((r,j)=>{const reader=new FileReader();reader.onload=()=>r(reader.result);reader.onerror=j;reader.readAsDataURL(f);});if(!safeImage(imgData))throw new Error('이미지를 읽지 못했습니다.');preview.src=imgData;preview.hidden=false;remove.hidden=false;rights.checked=false;setMsg('이미지 첨부 완료. 게재 권한을 확인해 주세요.');}catch(e){file.value='';imgData='';preview.hidden=true;remove.hidden=true;setMsg(e.message||'이미지 읽기 실패',true);}finally{fileBusy=false;}});
- const showBook=()=>{bookField.hidden=kind.value!=='book';};
+ const showBook=()=>{bookField.hidden=kind.value!=='book';categoryField.hidden=kind.value!=='book';};
  kind.addEventListener('change',showBook);showBook();
- form.append(field('종류',kind),field('전문 분야',area),field('제목 / 도서명',title),bookField,field('내용 / 짧은 서평',body,'개인정보, 영업비밀 및 타인의 글·이미지를 무단으로 게시하지 마세요.'),field('참고 링크 (선택)',url,'https:// 주소 · 도서의 경우 출판사·서점 공식 링크'),imageField,rightsLabel,preview,remove);
- const controls=el('div','cms-actions');const read=()=>({...q,kind:kind.value,area:area.value,title:title.value,book_author:book.value,external_url:url.value,body:body.value,image_data:imgData});
+ form.append(field('종류',kind),field('전문 분야',area),categoryField,field('제목 / 도서명',title),bookField,field('내용 / 짧은 서평',body,'개인정보, 영업비밀 및 타인의 글·이미지를 무단으로 게시하지 마세요.'),field('참고 링크 (선택)',url,'https:// 주소 · 도서의 경우 출판사·서점 공식 링크'),imageField,rightsLabel,preview,remove);
+ const controls=el('div','cms-actions');const read=()=>({...q,kind:kind.value,area:area.value,title:title.value,book_author:book.value,book_category:kind.value==='book'?category.value:'',external_url:url.value,body:body.value,image_data:imgData});
  const submit=(status)=>task(async()=>{if(fileBusy)throw new Error('이미지를 읽는 중입니다. 잠시 후 다시 시도하세요.');if(imgData&&!rights.checked)throw new Error('이미지 게재 권한을 확인해 주세요.');await savePost(read(),status);});
  controls.append(button('임시저장',()=>submit('draft'),'secondary'),button('관리자 승인 요청',()=>submit('pending')),button('작성 취소',()=>{if(confirm('저장하지 않은 변경을 취소하시겠습니까?')){editor=null;renderWorkspace();}},'secondary'));
  form.append(controls);form.addEventListener('submit',e=>e.preventDefault());b.append(form);return b;
 }
 function state(p){return el('span','cms-state '+p.status,stateLabel[p.status]||p.status);}
 function renderItem(p){
- const b=el('div','cms-item');b.append(state(p),el('h4','',p.title),el('p','',(p.kind==='book'?'추천 도서':'경영 칼럼')+' · '+p.area+' · '+p.author_name));
+ const b=el('div','cms-item');b.append(state(p),el('h4','',p.title),el('p','',(p.kind==='book'?'추천 도서':'경영 칼럼')+' · '+displayArea(p)+' · '+p.author_name));
  if(p.review_note&&p.status==='changes_requested')b.append(el('p','', '수정 의견: '+p.review_note));
  const actions=el('div','cms-actions');
- if(canEdit(p))actions.append(button('수정',()=>openEdit(p),'secondary'));
+ if(canEdit(p)){
+  actions.append(button('수정',()=>openEdit(p),'secondary'));
+  actions.append(button('삭제',()=>{if(confirm('이 임시저장 또는 수정 요청 게시물을 삭제하시겠습니까?'))task(()=>deletePost(p));},'danger'));
+ }
  if(canWithdraw(p))actions.append(button('승인 요청 취소',()=>task(()=>transition(p,'withdraw')),'secondary'));
  if(canReedit(p))actions.append(button('수정하기 (재승인 필요)',()=>{if(confirm('수정하는 동안 글이 비공개로 전환되며 다시 승인을 받아야 합니다. 계속할까요?'))task(()=>transition(p,'reedit'));},'secondary'));
  if(roleAdmin()&&p.status==='pending')actions.append(button('내용 검토',()=>{reviewId=p.id;editor=null;renderWorkspace();}));
@@ -293,7 +323,7 @@ function renderItem(p){
  b.append(actions);return b;
 }
 function renderReview(p){
- const b=el('div','cms-card');b.append(el('h3','','승인 검토'),state(p),el('h4','',p.title),el('p','',p.author_name+' · '+p.area));
+ const b=el('div','cms-card');b.append(el('h3','','승인 검토'),state(p),el('h4','',p.title),el('p','',p.author_name+' · '+displayArea(p)));
  if(p.book_author)b.append(el('p','','저자: '+p.book_author));
  if(safeImage(p.image_data)){const im=el('img','article-image');im.alt='제출된 이미지';im.src=p.image_data;b.append(im);}
  b.append(el('div','cms-review-body',p.body));
@@ -312,12 +342,51 @@ async function accountsPanel(b){
  }
  }catch(e){box.append(el('p','cms-help','계정 목록을 불러오지 못했습니다.'));}
 }
+function renderPassword(){
+ const b=el('div','cms-card');b.append(el('h3','',pwMode==='link'?'비밀번호 설정':'비밀번호 변경'));
+ const f=el('form'),current=input('pw-current','password'),next=input('pw-new','password'),again=input('pw-again','password');
+ current.autocomplete='current-password';current.required=true;next.autocomplete=again.autocomplete='new-password';
+ next.required=again.required=true;next.minLength=again.minLength=12;
+ if(pwMode==='change')f.append(field('현재 비밀번호',current));
+ f.append(field('새 비밀번호',next,'12자 이상, 다른 사이트와 중복되지 않는 비밀번호를 사용하세요.'),field('새 비밀번호 확인',again));
+ const row=el('div','cms-actions'),submit=el('button','cms-btn','비밀번호 저장');submit.type='submit';
+ row.append(submit,button('취소',()=>{if(pwMode==='link')task(doLogout);else{pwMode=null;renderWorkspace();}},'secondary'));f.append(row);
+ f.addEventListener('submit',e=>{e.preventDefault();task(async()=>{
+  if(next.value.length<12||next.value!==again.value)throw new Error('새 비밀번호는 12자 이상이며 확인 값과 같아야 합니다.');
+  if(pwMode==='change'&&current.value===next.value)throw new Error('현재 비밀번호와 다른 값을 입력해 주세요.');
+  const old=current.value, password=next.value;current.value=next.value=again.value='';
+  let changeToken=token;
+  if(pwMode==='change')changeToken=await authenticate(session.email,old);
+  else{await doRefresh();changeToken=token;}
+  const r=await fetch(API+'/auth/v1/user',{method:'PUT',headers:{apikey:cc.publishableKey,Authorization:'Bearer '+changeToken.access_token,'Content-Type':'application/json'},body:JSON.stringify({password}),cache:'no-store'});
+  if(!r.ok)throw new Error('비밀번호를 변경하지 못했습니다. 비밀번호 조건을 확인하고 다시 시도해 주세요.');
+  token=changeToken;await doLogout();uiMsg='비밀번호를 설정했습니다. 새 비밀번호로 로그인해 주세요.';renderWorkspace();
+ });});b.append(f);return b;
+}
+// Supabase invitation / recovery links. Never persist either token locally.
+async function receiveAuthLink(){
+ if(mode!=='live')return;
+ const link=new URLSearchParams(location.hash.slice(1));
+ if(!link.has('access_token')&&!link.has('error_description')&&!link.has('error_code'))return;
+ history.replaceState(null,'',location.pathname+location.search+'#workspace');
+ try{
+  if(!['invite','recovery'].includes(link.get('type'))||!link.get('access_token')||!link.get('refresh_token'))throw new Error('초대 또는 재설정 링크를 확인해 주세요. 만료된 경우 관리자에게 문의하세요.');
+  token={access_token:link.get('access_token'),refresh_token:link.get('refresh_token'),expires_at:Number(link.get('expires_at'))||Math.floor(Date.now()/1000)+(Number(link.get('expires_in'))||3600)};
+  await doRefresh();
+  const r=await fetch(API+'/auth/v1/user',{headers:headers(),cache:'no-store'});
+  if(!r.ok)throw new Error('초대 또는 재설정 링크가 만료되었습니다.');
+  session=await r.json();await loadMember();pwMode='link';uiError=false;uiMsg='계정의 새 비밀번호를 설정해 주세요.';renderWorkspace();
+ }catch(e){token=null;session=null;member=null;pwMode=null;uiMsg=e.message;uiError=true;renderWorkspace();}
+}
 function renderWorkspace(){
  app.replaceChildren();
  const status=el('p','cms-note'+(uiError?' error':''),uiMsg);status.id='cms-status';status.setAttribute('role','status');
  if(!active()){renderLogin();app.append(status);return;}
+ if(pwMode==='link'){app.append(status,renderPassword());return;}
  const tools=el('div','cms-toolbar');tools.append(el('strong','',member.display_name+' · '+(roleAdmin()?'관리자':'구성원')));
- const controls=el('div','cms-actions');controls.append(button('새 칼럼',()=>newEdit('column')),button('추천 도서 작성',()=>newEdit('book')),button('목록 새로고침',()=>task(async()=>{editor=null;reviewId=null;await reloadOwn();await reloadPublic();uiMsg='목록을 갱신했습니다.';renderWorkspace();}),'secondary'),button('로그아웃',()=>task(doLogout),'secondary'));tools.append(controls);app.append(tools,status);
+ const controls=el('div','cms-actions');controls.append(button('새 칼럼',()=>newEdit('column')),button('추천 도서 작성',()=>newEdit('book')),button('목록 새로고침',()=>task(async()=>{editor=null;reviewId=null;pwMode=null;await reloadOwn();await reloadPublic();uiError=false;uiMsg='목록을 갱신했습니다.';renderWorkspace();}),'secondary'),button('로그아웃',()=>task(doLogout),'secondary'));tools.append(controls);app.append(tools,status);
+ if(mode==='live')controls.insertBefore(button('비밀번호 변경',()=>{editor=null;reviewId=null;pwMode='change';uiMsg='';uiError=false;renderWorkspace();},'secondary'),controls.lastElementChild);
+ if(pwMode==='change'){app.append(renderPassword());return;}
  if(editor){app.append(renderEditor());return;}
  if(reviewId){const p=myPosts.find(x=>x.id===reviewId&&x.status==='pending');if(p&&roleAdmin()){app.append(renderReview(p));return;}reviewId=null;}
  const mine=el('div','cms-card');mine.append(el('h3','','내가 작성한 글'));
@@ -337,5 +406,5 @@ if(cfg.preview){const banner=el('p','beta-note','창립자 제공 자료를 바�
 for(const s of document.querySelectorAll('[data-post-filter]')){(s.dataset.postFilter==='book'?bookCategories:areas).forEach(x=>{const o=el('option','',x);o.value=x;s.append(o);});s.addEventListener('change',()=>{pages[s.dataset.postFilter]=1;renderPublic();});}
 document.querySelectorAll('[data-post-search]').forEach(i=>i.addEventListener('input',()=>{pages[i.dataset.postSearch]=1;renderPublic();}));
 window.addEventListener('hashchange',()=>{if(location.hash.startsWith('#article/'))renderDetail();});
-renderWorkspace();publicPosts=[...initialPosts];renderPublic();reloadPublic();
+renderWorkspace();publicPosts=[...initialPosts];renderPublic();reloadPublic();receiveAuthLink();
 })();
