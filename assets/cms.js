@@ -219,7 +219,11 @@ function renderLogin(){
   if(cc.emailRecoveryEnabled)form.append(button('비밀번호 재설정 메일 요청',()=>task(async()=>{
    if(!email.value.trim()||!email.checkValidity())throw new Error('등록한 이메일 주소를 입력해 주세요.');
    const redirect='https://trinitymanagement.co.kr/insights.html';
-   await fetch(API+'/auth/v1/recover?redirect_to='+encodeURIComponent(redirect),{method:'POST',headers:headers(false,{'Content-Type':'application/json'}),body:JSON.stringify({email:email.value.trim()}),cache:'no-store'});
+   let response;
+   try{response=await fetch(API+'/auth/v1/recover?redirect_to='+encodeURIComponent(redirect),{method:'POST',headers:headers(false,{'Content-Type':'application/json'}),body:JSON.stringify({email:email.value.trim()}),cache:'no-store'});}
+   catch{throw new Error('요청을 처리하지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.');}
+   if(response.status===429||response.status>=500)throw new Error('요청을 처리하지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.');
+   // Never expose provider errors that could indicate whether an address is registered.
    setMsg('등록된 이메일이라면 재설정 안내를 확인해 주세요. 메일이 오지 않으면 관리자에게 문의하세요.');
   }),'secondary'));
   form.addEventListener('submit',e=>{e.preventDefault();task(async()=>{const p=pass.value;pass.value='';await loginLive(email.value.trim(),p);});});b.append(form);
