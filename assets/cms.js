@@ -28,6 +28,7 @@ const samples=[];
 const initialPosts=(Array.isArray(window.TRINITY_EDITORIAL_POSTS)?window.TRINITY_EDITORIAL_POSTS:[])
  .filter(p=>p.editorial===true&&/^initial-[a-z0-9-]+$/.test(p.id)&&['column','book'].includes(p.kind)&&areas.includes(p.area));
 const postOrder=(a,b)=>String(b.published_at||'').localeCompare(String(a.published_at||''))||(Number(a.order??999)-Number(b.order??999));
+let recoveryOpen=false, recoveryEmail='';
 let demoMemory=JSON.parse(JSON.stringify(samples)), session=null, member=null, token=null, refreshing=null, publicPosts=[], myPosts=[], busy=false, editor=null, reviewId=null, pwMode=null, uiMsg='', uiError=false, publicLoadError=false;
 const pages={column:1,book:1}, PAGE=9;
 const $=(sel,ctx=document)=>ctx.querySelector(sel);
@@ -102,12 +103,12 @@ async function loadMember(){
 async function loginLive(email,password){
  token=await authenticate(email,password);session=token.user;
  try{
-  await loadMember();editor=null;reviewId=null;pwMode=null;uiError=false;uiMsg='로그인했습니다.';await reloadOwn();renderWorkspace();
+  await loadMember();recoveryOpen=false;recoveryEmail='';editor=null;reviewId=null;pwMode=null;uiError=false;uiMsg='로그인했습니다.';await reloadOwn();renderWorkspace();
  }catch(err){token=null;session=null;member=null;throw err;}
 }
 async function doLogout(){
  if(mode==='live'&&token){try{await fetch(API+'/auth/v1/logout',{method:'POST',headers:headers(true)});}catch{}}
- token=null;member=null;session=null;editor=null;reviewId=null;pwMode=null;myPosts=[];uiError=false;uiMsg='로그아웃했습니다.';renderWorkspace();
+ token=null;member=null;session=null;recoveryOpen=false;recoveryEmail='';editor=null;reviewId=null;pwMode=null;myPosts=[];uiError=false;uiMsg='로그아웃했습니다.';renderWorkspace();
 }
 async function reloadOwn(){myPosts=await getOwn();}
 async function reloadPublic(){
@@ -205,6 +206,30 @@ async function task(fn){
  try{await fn();}catch(e){setMsg(e.message||'오류가 발생했습니다.',true);if(!member)renderWorkspace();}
  finally{busy=false;old.forEach(b=>{if(b.isConnected)b.disabled=false;});}
 }
+function renderRecovery(b){
+ b.append(el('h3','','비밀번호 재설정'));
+ const form=el('form'), email=input('recovery-email','email',recoveryEmail);
+ email.required=true;email.autocomplete='email';email.inputMode='email';email.placeholder='등록된 이메일 주소';
+ form.append(field('이메일 주소',email,'등록 시 사용한 이메일 주소를 입력하면 비밀번호 재설정 링크를 보내드립니다.'));
+ const submit=el('button','cms-btn','메일 보내기');submit.type='submit';
+ const actions=el('div','cms-actions');
+ actions.append(submit,button('로그인으로 돌아가기',()=>{
+  recoveryEmail=email.value.trim();recoveryOpen=false;uiMsg='';uiError=false;renderWorkspace();$('#login-email')?.focus();
+ },'secondary'));form.append(actions);
+ form.addEventListener('submit',e=>{e.preventDefault();task(async()=>{
+  const address=email.value.trim();recoveryEmail=address;
+  if(!address||!email.checkValidity()){setMsg('등록된 이메일 주소를 올바르게 입력해 주세요.',true);email.focus();return;}
+  const redirect='https://trinitymanagement.co.kr/insights.html';
+  setMsg('재설정 메일을 요청하고 있습니다.');
+  try{
+   const response=await fetch(API+'/auth/v1/recover?redirect_to='+encodeURIComponent(redirect),{method:'POST',headers:headers(false,{'Content-Type':'application/json'}),body:JSON.stringify({email:address}),cache:'no-store'});
+   if(response.status===429||response.status>=500){setMsg('요청을 처리하지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.',true);return;}
+   // Do not disclose whether an address is registered.
+   setMsg('등록된 이메일이라면 재설정 안내를 확인해 주세요. 메일이 오지 않으면 관리자에게 문의하세요.');
+  }catch{setMsg('요청을 처리하지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.',true);}
+ });});
+ const privacy=el('p','cms-help');privacy.append(a('개인정보 처리방침','privacy.html'));b.append(form,privacy);
+}
 function renderLogin(){
  const b=el('div','cms-card');
  if(mode==='off'){b.append(el('h3','','구성원 로그인 준비 중'),el('p','','구성원 계정 발급 및 인증 시스템이 연결되면 이용할 수 있습니다. 현재는 게시물 제출을 받지 않습니다.'));app.append(b);return;}
@@ -213,19 +238,16 @@ function renderLogin(){
   const actions=el('div','cms-actions');actions.append(button('구성원으로 연습',()=>task(()=>loginDemo('member'))),button('관리자로 연습',()=>task(()=>loginDemo('admin')),'secondary'));b.append(actions);
   b.append(button('연습 데이터 초기화',()=>{if(confirm('이 브라우저의 연습 게시물만 삭제할까요?')){writeDemo(JSON.parse(JSON.stringify(samples)));reloadPublic();setMsg('연습 데이터를 초기화했습니다.');}},'danger'));
  }else{
+  if(cc.emailRecoveryEnabled&&recoveryOpen){renderRecovery(b);app.append(b);return;}
   b.append(el('h3','','등록된 구성원 전용'));
-  const form=el('form');const email=input('login-email','email'),pass=input('login-password','password');email.required=true;email.autocomplete='username';pass.required=true;pass.autocomplete='current-password';form.append(field('이메일',email),field('비밀번호',pass));
-  const submit=el('button','cms-btn','로그인');submit.type='submit';form.append(submit,el('p','cms-help','계정은 관리자에게 발급받을 수 있습니다. 로그인 후 비밀번호를 직접 변경할 수 있습니다.'),a('개인정보 처리방침','privacy.html'));
-  if(cc.emailRecoveryEnabled)form.append(button('비밀번호 재설정 메일 요청',()=>task(async()=>{
-   if(!email.value.trim()||!email.checkValidity())throw new Error('등록한 이메일 주소를 입력해 주세요.');
-   const redirect='https://trinitymanagement.co.kr/insights.html';
-   let response;
-   try{response=await fetch(API+'/auth/v1/recover?redirect_to='+encodeURIComponent(redirect),{method:'POST',headers:headers(false,{'Content-Type':'application/json'}),body:JSON.stringify({email:email.value.trim()}),cache:'no-store'});}
-   catch{throw new Error('요청을 처리하지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.');}
-   if(response.status===429||response.status>=500)throw new Error('요청을 처리하지 못했습니다. 잠시 후 다시 시도하거나 관리자에게 문의하세요.');
-   // Never expose provider errors that could indicate whether an address is registered.
-   setMsg('등록된 이메일이라면 재설정 안내를 확인해 주세요. 메일이 오지 않으면 관리자에게 문의하세요.');
-  }),'secondary'));
+  const form=el('form');const email=input('login-email','email',recoveryEmail),pass=input('login-password','password');email.required=true;email.autocomplete='username';pass.required=true;pass.autocomplete='current-password';form.append(field('이메일',email),field('비밀번호',pass));
+  const submit=el('button','cms-btn','로그인');submit.type='submit';
+  const actions=el('div','cms-actions');actions.append(submit);
+  if(cc.emailRecoveryEnabled)actions.append(button('비밀번호 재설정',()=>{
+   recoveryEmail=email.value.trim();pass.value='';recoveryOpen=true;uiMsg='';uiError=false;renderWorkspace();$('#recovery-email')?.focus();
+  },'secondary'));
+  form.append(actions,el('p','cms-help','계정은 관리자에게 발급받을 수 있습니다. 로그인 후 비밀번호를 직접 변경할 수 있습니다.'));
+  const privacy=el('p','cms-help');privacy.append(a('개인정보 처리방침','privacy.html'));form.append(privacy);
   form.addEventListener('submit',e=>{e.preventDefault();task(async()=>{const p=pass.value;pass.value='';await loginLive(email.value.trim(),p);});});b.append(form);
  }
  app.append(b);
