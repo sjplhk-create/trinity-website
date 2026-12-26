@@ -164,7 +164,7 @@ function renderDetail(){
  let id;try{id=decodeURIComponent(location.hash.slice('#article/'.length));}catch{id='';}
  const p=publicPosts.find(x=>x.id===id);
  if(!p){box.append(a('← 인사이트 홈','#overview'),el('p','muted',publicLoadError?'게시물을 불러오지 못했습니다.':'공개되었거나 승인된 게시물을 찾을 수 없습니다.'));return;}
- const art=el('article','article-body');art.append(a('← '+(p.kind==='book'?'추천 도서':'경영 칼럼'),p.kind==='book'?'#books':'#columns'),el('div','eyebrow blue',displayArea(p)),el('h1','',p.title));
+ const art=el('article',p.kind==='column'?'article-body column-article':'article-body');art.append(a('← '+(p.kind==='book'?'추천 도서':'경영 칼럼'),p.kind==='book'?'#books':'#columns'),el('div','eyebrow blue',displayArea(p)),el('h1','',p.title));
  if(p.kind==='book')art.append(el('p','', '도서 정보: '+p.book_author));
  art.append(authorMeta(p));
  art.append(el('div','article-text',p.body));

@@ -192,3 +192,13 @@ html{scroll-padding-top:108px}
 #posts-books{scroll-margin-top:160px}
 #books .book-biblio{font-weight:600}
 @media(max-width:650px){.book-collection{padding:16px}.book-collection-head{align-items:flex-start;flex-direction:column;gap:5px}.book-collection-head strong{font-size:22px}}
+
+/* Version 3.8: wider consultation hero; matched cartoon previews and article images. */
+@media(min-width:951px){.home-hero .hero-grid{grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:36px}}
+#posts-columns .post-card .post-thumb{display:block;width:100%;max-width:none;height:clamp(220px,24vw,300px);margin:0 auto;object-fit:contain;object-position:center}
+.column-article .article-figure,.column-article .editorial-figure{margin:22px 0 0}
+.column-article .article-figure .article-image,.column-article .editorial-figure .editorial-image{display:block;width:auto;max-width:100%;height:auto;margin:0 auto}
+#experience-sharing{scroll-margin-top:110px}
+#experience-sharing .benefit-grid{margin-bottom:18px}
+.quick-roman{font-size:14px;color:var(--muted);margin:0 0 12px!important;letter-spacing:.025em}
+@media(max-width:650px){#posts-columns .post-card .post-thumb{height:clamp(210px,65vw,290px)}}
